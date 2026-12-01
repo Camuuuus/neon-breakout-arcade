@@ -1,18 +1,49 @@
-// NEON BREAKOUT — main.js: main loop and boot.
-/* ---------------- Main loop ---------------- */
-      var lastT = 0;
-      function loop(t) {
-        requestAnimationFrame(loop);
-        nowMs = t;
-        var dt = Math.min(0.033, (t - lastT) / 1000 || 0);
-        lastT = t;
-        if (state === "playing" || state === "paused" || state === "clear" || state === "start" || state === "over") {
-          if (state !== "paused") update(dt);
-          draw();
-        }
-      }
+// NEON BREAKOUT — boot and the animation loop.
 
-      /* boot: show level 1 behind the start overlay */
-      resetGame();
-      refreshWallet();
-      requestAnimationFrame(loop);
+function loop(t) {
+  requestAnimationFrame(loop);
+  const now = t || 0;
+  const dt = Math.min(1 / 30, Math.max(0, (now - (loop.last || now)) / 1000));
+  loop.last = now;
+  if (state === 'playing' || state === 'clear') {
+    nowMs += dt * 1000;
+    step(dt);
+  } else if (state === 'title' || state === 'over') {
+    stepEffects(dt);
+  }
+  draw();
+  if (state === 'title') drawTitleIdle(dt);
+}
+
+function drawTitleIdle(dt) {
+  // A slow ambient shimmer behind the title card: drifting sparks only.
+  if (Math.random() < dt * 6) {
+    parts.push({
+      x: Math.random() * CFG.width,
+      y: CFG.height + 6,
+      vx: (Math.random() - 0.5) * 30,
+      vy: -40 - Math.random() * 60,
+      life: 1.6,
+      max: 1.6,
+      size: 1.5 + Math.random() * 2,
+      color: Math.random() < 0.5 ? '#37e0ff' : '#ff5ce1',
+      ring: false,
+    });
+  }
+}
+
+function boot() {
+  canvas = document.getElementById('game');
+  ctx = canvas.getContext('2d');
+  canvas.width = CFG.width;
+  canvas.height = CFG.height;
+  bindInput();
+  wireUI();
+  requestAnimationFrame(loop);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
+}

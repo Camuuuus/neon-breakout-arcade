@@ -1,43 +1,136 @@
-// NEON BREAKOUT — audio.js: synthesized WebAudio sound effects and haptics.
-/* ---------------- Audio (synthesized) ---------------- */
-      var audioCtx = null, muted = false;
-      function ensureAudio() {
-        if (!audioCtx) {
-          try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; }
-        }
-        if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
-      }
-      function tone(freq, dur, opt) {
-        if (!audioCtx || muted) return;
-        opt = opt || {};
-        var t0 = audioCtx.currentTime + (opt.delay || 0);
-        var osc = audioCtx.createOscillator();
-        var gain = audioCtx.createGain();
-        osc.type = opt.type || "square";
-        osc.frequency.setValueAtTime(freq, t0);
-        if (opt.slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(30, opt.slideTo), t0 + dur);
-        var vol = opt.vol || 0.05;
-        gain.gain.setValueAtTime(vol, t0);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-        osc.connect(gain); gain.connect(audioCtx.destination);
-        osc.start(t0); osc.stop(t0 + dur + 0.02);
-      }
-      /* Haptic feedback: short pulses on impacts (mobile browsers that
-         support the Vibration API; silently ignored elsewhere) */
-      function vibrate(pattern) {
-        try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) { /* unsupported */ }
-      }
-      var sfx = {
-        paddle: function () { tone(210, 0.06, { type: "square", vol: 0.045 }); },
-        wall:   function () { tone(170, 0.05, { type: "square", vol: 0.03 }); },
-        hit:    function (hp) { tone(280 + hp * 60, 0.05, { type: "square", vol: 0.04 }); },
-        steel:  function () { tone(1200, 0.05, { type: "triangle", vol: 0.035 }); tone(840, 0.06, { type: "triangle", vol: 0.025, delay: 0.01 }); },
-        smash:  function () { tone(540, 0.13, { type: "sawtooth", vol: 0.05, slideTo: 110 }); },
-        bomb:   function () { tone(120, 0.32, { type: "sine", vol: 0.12, slideTo: 38 }); tone(300, 0.18, { type: "sawtooth", vol: 0.05, slideTo: 60 }); },
-        power:  function () { tone(660, 0.08, { type: "square", vol: 0.05 }); tone(990, 0.12, { type: "square", vol: 0.05, delay: 0.07 }); },
-        laser:  function () { tone(920, 0.06, { type: "square", vol: 0.028, slideTo: 320 }); },
-        launch: function () { tone(440, 0.09, { type: "square", vol: 0.045, slideTo: 760 }); },
-        lose:   function () { tone(392, 0.16, { type: "triangle", vol: 0.07 }); tone(262, 0.2, { type: "triangle", vol: 0.07, delay: 0.14 }); tone(131, 0.34, { type: "triangle", vol: 0.07, delay: 0.3 }); },
-        clear:  function () { var n = [523, 659, 784, 1047]; for (var i = 0; i < n.length; i++) tone(n[i], 0.14, { type: "square", vol: 0.05, delay: i * 0.1 }); },
-        over:   function () { var n = [440, 349, 262, 196]; for (var i = 0; i < n.length; i++) tone(n[i], 0.2, { type: "triangle", vol: 0.06, delay: i * 0.16 }); }
-      };
+// NEON BREAKOUT — synthesized sound effects (WebAudio, no audio files).
+// The context is created on the first user gesture; every call is guarded so
+// a suspended or missing context can never break the game loop.
+
+let audioCtx = null;
+let masterGain = null;
+
+function ensureAudio() {
+  if (audioCtx) {
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    return audioCtx;
+  }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.5;
+    masterGain.connect(audioCtx.destination);
+  } catch {
+    audioCtx = null;
+  }
+  return audioCtx;
+}
+
+// One short oscillator blip, optionally sliding to another frequency.
+function beep(freq, durMs, type, vol, slideTo) {
+  if (muted) return;
+  const ctx = ensureAudio();
+  if (!ctx || !masterGain) return;
+  try {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const t = ctx.currentTime;
+    osc.type = type || 'square';
+    osc.frequency.setValueAtTime(freq, t);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t + durMs / 1000);
+    gain.gain.setValueAtTime(vol || 0.12, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + durMs / 1000);
+    osc.connect(gain);
+    gain.connect(masterGain);
+    osc.start(t);
+    osc.stop(t + durMs / 1000 + 0.02);
+  } catch {
+    // Audio is decoration; never let it throw into gameplay.
+  }
+}
+
+// A burst of filtered noise, used for explosions.
+function noiseBurst(durMs, vol) {
+  if (muted) return;
+  const ctx = ensureAudio();
+  if (!ctx || !masterGain) return;
+  try {
+    const len = Math.floor(ctx.sampleRate * (durMs / 1000));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const gain = ctx.createGain();
+    gain.gain.value = vol || 0.2;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 900;
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGain);
+    src.start();
+  } catch {
+    // Ignore audio failures.
+  }
+}
+
+function sfx(name) {
+  if (muted) return;
+  switch (name) {
+    case 'wall':
+      beep(170, 60, 'square', 0.07);
+      break;
+    case 'paddle':
+      beep(240, 70, 'square', 0.1, 320);
+      break;
+    case 'brick':
+      beep(520, 55, 'triangle', 0.12, 700);
+      break;
+    case 'break':
+      beep(700, 90, 'triangle', 0.13, 980);
+      break;
+    case 'explode':
+      noiseBurst(260, 0.25);
+      beep(140, 240, 'sawtooth', 0.12, 50);
+      break;
+    case 'steel':
+      beep(120, 70, 'square', 0.09, 90);
+      break;
+    case 'drop':
+      beep(660, 90, 'sine', 0.11, 990);
+      beep(990, 110, 'sine', 0.1, 1320);
+      break;
+    case 'catch':
+      beep(880, 80, 'sine', 0.12, 1170);
+      break;
+    case 'laser':
+      beep(980, 60, 'sawtooth', 0.06, 420);
+      break;
+    case 'life':
+      beep(520, 160, 'triangle', 0.13, 180);
+      beep(360, 220, 'triangle', 0.12, 120);
+      break;
+    case 'clear':
+      [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => beep(f, 130, 'triangle', 0.12), i * 95));
+      break;
+    case 'over':
+      [392, 330, 262, 196].forEach((f, i) => setTimeout(() => beep(f, 180, 'triangle', 0.12), i * 130));
+      break;
+    case 'buy':
+      beep(740, 70, 'sine', 0.11, 990);
+      setTimeout(() => beep(990, 90, 'sine', 0.1), 70);
+      break;
+    case 'revive':
+      [262, 392, 523, 784].forEach((f, i) => setTimeout(() => beep(f, 120, 'triangle', 0.12), i * 85));
+      break;
+    case 'click':
+      beep(600, 40, 'sine', 0.08);
+      break;
+    default:
+      break;
+  }
+}
+
+function toggleMute() {
+  muted = !muted;
+  writeSave();
+  return muted;
+}

@@ -1,78 +1,94 @@
-// NEON BREAKOUT — input.js: keyboard, mouse, touch and button input.
-/* ---------------- Input ---------------- */
-      var keys = {};
-      window.addEventListener("keydown", function (e) {
-        if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "].indexOf(e.key) >= 0) e.preventDefault();
-        ensureAudio();
-        keys[e.key] = true;
-        if (shopFrom) {
-          if (e.key === "Escape" || e.key === "p" || e.key === "P") closeShop();
-          return;
-        }
-        var itemKeys = { "1": "W", "2": "M", "3": "L", "4": "S", "5": "U" };
-        if (itemKeys[e.key]) useItem(itemKeys[e.key]);
-        if (e.key === " " || e.key === "Enter") {
-          if (state === "playing") fireAction();
-          else if (state === "start") startGame();
-          else if (state === "over") startGame();
-        }
-        if (e.key === "p" || e.key === "P" || e.key === "Escape") {
-          if (state === "playing") pauseGame();
-          else if (state === "paused") resumeGame();
-        }
-      });
-      window.addEventListener("keyup", function (e) { keys[e.key] = false; });
+// NEON BREAKOUT — keyboard, mouse and touch input.
+// The paddle follows the pointer; the arrow keys (or A/D) drive it directly.
+// Space launches a glued ball and, while the laser is live, the laser fires
+// on its own timer. P pauses, M toggles sound, 1-5 use stocked items.
 
-      function pointerToGameX(clientX) {
-        var rect = canvas.getBoundingClientRect();
-        return (clientX - rect.left) / rect.width * W;
+let keyLeft = false;
+let keyRight = false;
+
+function canvasPoint(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: ((clientX - r.left) / r.width) * CFG.width,
+    y: ((clientY - r.top) / r.height) * CFG.height,
+  };
+}
+
+function steerTo(clientX) {
+  const p = canvasPoint(clientX, 0);
+  paddle.targetX = Math.max(0, Math.min(CFG.width - paddle.w, p.x - paddle.w / 2));
+}
+
+function launchBall() {
+  const stuck = balls.find((b) => b.stuck);
+  if (!stuck || (state !== 'playing' && state !== 'clear')) return;
+  const sp = ballSpeed();
+  const tilt = (Math.random() - 0.5) * 0.5;
+  stuck.vx = Math.sin(tilt) * sp;
+  stuck.vy = -Math.cos(tilt) * sp;
+  stuck.stuck = false;
+  sfx('click');
+}
+
+function bindInput() {
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+      keyLeft = true;
+      paddle.keys = -1;
+      if (state === 'playing') e.preventDefault();
+    } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+      keyRight = true;
+      paddle.keys = 1;
+      if (state === 'playing') e.preventDefault();
+    } else if (e.code === 'Space') {
+      if (state === 'playing' || state === 'clear') {
+        launchBall();
+        e.preventDefault();
+      } else if (state === 'title') {
+        startGame();
+        e.preventDefault();
+      } else if (state === 'over') {
+        restartRun();
+        e.preventDefault();
       }
-      canvas.addEventListener("pointermove", function (e) {
-        paddle.x = clamp(pointerToGameX(e.clientX), paddle.curW / 2, W - paddle.curW / 2);
-      });
-      canvas.addEventListener("pointerdown", function (e) {
-        ensureAudio();
-        paddle.x = clamp(pointerToGameX(e.clientX), paddle.curW / 2, W - paddle.curW / 2);
-        if (state === "playing") fireAction();
-      });
-      document.addEventListener("visibilitychange", function () {
-        if (document.hidden && state === "playing") pauseGame();
-      });
-
-      document.getElementById("btnStart").addEventListener("click", startGame);
-      document.getElementById("btnAgain").addEventListener("click", startGame);
-      document.getElementById("btnRevive").addEventListener("click", revive);
-      document.getElementById("btnShopTop").addEventListener("click", openShop);
-      document.getElementById("btnShop2").addEventListener("click", openShop);
-      document.getElementById("btnShopPause").addEventListener("click", openShop);
-      document.getElementById("btnShopClose").addEventListener("click", closeShop);
-      (function wireShopButtons() {
-        var buys = document.querySelectorAll("[data-buy]");
-        for (var i = 0; i < buys.length; i++) {
-          (function (btn) {
-            btn.addEventListener("click", function () { buyItem(btn.getAttribute("data-buy")); });
-          })(buys[i]);
-        }
-        var uses = document.querySelectorAll("[data-use]");
-        for (var j = 0; j < uses.length; j++) {
-          (function (btn) {
-            btn.addEventListener("click", function () { useItem(btn.getAttribute("data-use")); });
-          })(uses[j]);
-        }
-      })();
-      document.getElementById("btnResume").addEventListener("click", resumeGame);
-      document.getElementById("btnRestart").addEventListener("click", startGame);
-      document.getElementById("btnRestart2").addEventListener("click", startGame);
-      document.getElementById("btnPauseTop").addEventListener("click", function () {
-        if (state === "playing") pauseGame();
-        else if (state === "paused") resumeGame();
-      });
-      var btnSound = document.getElementById("btnSound");
-      btnSound.addEventListener("click", function () {
-        ensureAudio();
-        muted = !muted;
-        btnSound.textContent = muted ? "声音：关" : "声音：开";
-        if (!muted) sfx.power();
-      });
-
-      function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+    } else if (e.code === 'KeyP' || e.code === 'Escape') {
+      if (state === 'playing') pauseGame();
+      else if (state === 'paused') resumeGame();
+    } else if (e.code === 'KeyM') {
+      toggleMute();
+      syncSoundButton();
+    } else if (e.code >= 'Digit1' && e.code <= 'Digit5') {
+      const item = SHOP[Number(e.code.slice(5)) - 1];
+      if (item) useInventory(item.key);
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+      keyLeft = false;
+      paddle.keys = keyRight ? 1 : 0;
+    } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+      keyRight = false;
+      paddle.keys = keyLeft ? -1 : 0;
+    }
+  });
+  canvas.addEventListener('mousemove', (e) => {
+    if (state === 'playing' || state === 'clear') steerTo(e.clientX);
+  });
+  canvas.addEventListener('mousedown', (e) => {
+    ensureAudio();
+    if (state === 'playing' || state === 'clear') steerTo(e.clientX);
+  });
+  canvas.addEventListener('touchstart', (e) => {
+    ensureAudio();
+    if (state === 'playing' || state === 'clear') {
+      steerTo(e.touches[0].clientX);
+      e.preventDefault();
+    }
+  }, { passive: false });
+  canvas.addEventListener('touchmove', (e) => {
+    if (state === 'playing' || state === 'clear') {
+      steerTo(e.touches[0].clientX);
+      e.preventDefault();
+    }
+  }, { passive: false });
+}

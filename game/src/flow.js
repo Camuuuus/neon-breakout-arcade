@@ -1,176 +1,189 @@
-// NEON BREAKOUT — flow.js: game flow, overlays, shop, wallet and revive.
-/* ---------------- Flow ---------------- */
-      var statusLine = document.getElementById("statusLine");
-      function setStatus(t) { statusLine.textContent = t; }
+// NEON BREAKOUT — game flow: title, start, pause, level clear, game over,
+// revive, restart, and the shop overlay (which pauses the run while open).
 
-      function launchStuck() {
-        var any = false;
-        for (var i = 0; i < balls.length; i++) {
-          var b = balls[i];
-          if (b.stuck) {
-            b.stuck = false;
-            var ang = -Math.PI / 2 + (Math.random() * 0.5 - 0.25);
-            b.vx = Math.cos(ang) * b.speed;
-            b.vy = Math.sin(ang) * b.speed;
-            any = true;
-          }
-        }
-        if (any) { sfx.launch(); setStatus("PLAYING"); }
-        return any;
-      }
-      function fireAction() {
-        if (state !== "playing") return;
-        if (launchStuck()) return;
-        if (nowMs < laserUntil && nowMs - lastLaserAt > 170) {
-          lastLaserAt = nowMs;
-          var w = paddle.curW;
-          bolts.push({ x: paddle.x - w / 2 + 8, y: paddle.y - 8 });
-          bolts.push({ x: paddle.x + w / 2 - 8, y: paddle.y - 8 });
-          sfx.laser();
-        }
-      }
-      function levelCleared() {
-        var bonus = 500 * level;
-        score += bonus;
-        var gained = level + 1;
-        credits += gained;
-        runEarned += gained;
-        state = "clear";
-        clearTimer = 1.9;
-        sfx.clear();
-        vibrate([30, 40, 30, 40, 60]);
-        showToast("LEVEL " + level + " CLEAR!", "过关奖励 +" + bonus + " 分 · 积分 +" + gained + "（当前 " + credits + " 点）· 进入第 " + (level + 1) + " 关");
-        setStatus("LEVEL CLEAR");
-        refreshWallet();
-      }
-      function loseLife() {
-        lives--;
-        sfx.lose();
-        vibrate([70, 50, 90]);
-        shake = Math.max(shake, 7);
-        combo = 0; multiplier = 1;
-        wideUntil = laserUntil = slowUntil = 0;
-        drops = []; bolts = [];
-        if (lives <= 0) {
-          state = "over";
-          best = Math.max(best, score);
-          document.getElementById("finalScore").textContent = score.toLocaleString("en-US");
-          document.getElementById("finalMeta").textContent = "到达第 " + level + " 关 · 最高连击倍率 ×" + "5 以内";
-          document.getElementById("bestLine").textContent = "本页最佳成绩：" + best.toLocaleString("en-US") + " 分";
-          refreshWallet();
-          showOverlay("ovOver");
-          sfx.over();
-          setStatus("GAME OVER");
-        } else {
-          resetBalls();
-          floatText(W / 2, H - 120, "剩余命数 " + lives, "#ff5d5d");
-          setStatus("READY · 点击发射");
-        }
-      }
+function showOverlay(id) {
+  for (const el of document.querySelectorAll('.overlay')) el.classList.remove('show');
+  if (id) {
+    const el = document.getElementById(id);
+    if (el) el.classList.add('show');
+  }
+}
 
-      /* ---------------- Overlays ---------------- */
-      var overlays = ["ovStart", "ovPause", "ovOver", "ovShop"];
-      function showOverlay(id) {
-        for (var i = 0; i < overlays.length; i++) {
-          document.getElementById(overlays[i]).classList.toggle("show", overlays[i] === id);
-        }
-      }
-      function hideOverlays() { showOverlay("__none__"); }
-      var toastEl = document.getElementById("toast");
-      function showToast(title, sub) {
-        document.getElementById("toastTitle").textContent = title;
-        document.getElementById("toastSub").textContent = sub || "";
-        toastEl.classList.add("show");
-      }
-      function hideToast() { toastEl.classList.remove("show"); }
+function hideOverlays() {
+  for (const el of document.querySelectorAll('.overlay')) el.classList.remove('show');
+}
 
-      function startGame() {
-        ensureAudio();
-        resetGame();
-        state = "playing";
-        hideOverlays(); hideToast();
-        setStatus("READY · 点击发射");
-      }
-      function pauseGame() {
-        if (state !== "playing") return;
-        state = "paused";
-        showOverlay("ovPause");
-        setStatus("PAUSED");
-      }
-      function resumeGame() {
-        if (state !== "paused") return;
-        ensureAudio();
-        state = "playing";
-        hideOverlays();
-        setStatus("PLAYING");
-      }
+function announce(msg) {
+  const el = document.getElementById('statusLine');
+  if (el) el.textContent = msg;
+}
 
-      /* ---------------- Wallet, shop & revive ---------------- */
-      function refreshWallet() {
-        document.getElementById("creditsLine").textContent = "积分 " + credits;
-        document.getElementById("shopCredits").textContent = credits;
-        document.getElementById("pauseCredits").textContent = credits;
-        document.getElementById("overCredits").textContent = revivesUsed >= 1
-          ? "本局已经复活过一次了（每局限一次）。当前积分 " + credits + " 点，留着买道具或下一局用。"
-          : (runEarned < REVIVE_COST
-            ? "复活只能用本局过关攒的积分：本局攒了 " + runEarned + " 点，还差 " + (REVIVE_COST - runEarned) + " 点。第一关过关只给 2 点，所以在第一关阵亡无法复活，只能重新开始。"
-            : (credits >= REVIVE_COST
-              ? "本局过关攒了 " + runEarned + " 点积分 — 可以花 " + REVIVE_COST + " 点复活，继续这一局（每局限一次）。"
-              : "本局攒够了复活积分，但已经在商店花掉一部分，当前只剩 " + credits + " 点，不够 " + REVIVE_COST + " 点复活。"));
-        document.getElementById("btnRevive").disabled = revivesUsed >= 1 || credits < REVIVE_COST || runEarned < REVIVE_COST;
-        var cnts = document.querySelectorAll("[data-cnt]");
-        for (var i = 0; i < cnts.length; i++) {
-          cnts[i].textContent = "×" + (inv[cnts[i].getAttribute("data-cnt")] || 0);
-        }
-        var uses = document.querySelectorAll("[data-use]");
-        for (var u = 0; u < uses.length; u++) {
-          uses[u].disabled = !(inv[uses[u].getAttribute("data-use")] > 0);
-        }
-        var buys = document.querySelectorAll("[data-buy]");
-        for (var b = 0; b < buys.length; b++) {
-          buys[b].disabled = credits < PRICES[buys[b].getAttribute("data-buy")];
-        }
-      }
-      function openShop() {
-        ensureAudio();
-        if (state === "clear") return; /* don't interrupt the level transition */
-        if (state === "playing") { state = "paused"; shopFrom = "game"; }
-        else if (state === "paused") shopFrom = "ovPause";
-        else if (state === "over") shopFrom = "ovOver";
-        else shopFrom = "ovStart";
-        refreshWallet();
-        showOverlay("ovShop");
-        setStatus("SHOP");
-      }
-      function closeShop() {
-        if (shopFrom === "ovPause" || shopFrom === "game") { showOverlay("ovPause"); setStatus("PAUSED"); }
-        else if (shopFrom === "ovOver") { showOverlay("ovOver"); setStatus("GAME OVER"); }
-        else { showOverlay("ovStart"); setStatus("READY"); }
-        shopFrom = null;
-      }
-      function buyItem(k) {
-        if (credits < PRICES[k]) return;
-        credits -= PRICES[k];
-        inv[k]++;
-        sfx.power();
-        vibrate(15);
-        refreshWallet();
-      }
-      function revive() {
-        if (state !== "over" || revivesUsed >= 1 || credits < REVIVE_COST || runEarned < REVIVE_COST) return;
-        credits -= REVIVE_COST;
-        runEarned -= REVIVE_COST;
-        revivesUsed++;
-        lives = 1;
-        combo = 0; multiplier = 1;
-        wideUntil = laserUntil = slowUntil = 0;
-        drops = []; bolts = [];
-        resetBalls();
-        state = "playing";
-        hideOverlays(); hideToast();
-        refreshWallet();
-        sfx.power();
-        vibrate(40);
-        floatText(W / 2, H - 120, "复活! 剩下的砖交给你了", "#3dff8e");
-        setStatus("REVIVED · 点击发射");
-      }
+function syncHud() {
+  const set = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  set('scoreVal', String(score));
+  set('bestVal', String(best));
+  set('livesVal', '♥'.repeat(Math.max(0, lives)) + '♡'.repeat(Math.max(0, CFG.startLives - lives)));
+  set('levelVal', '第 ' + level + ' 关 · ' + LEVELS[(level - 1) % LEVELS.length].name);
+  set('comboVal', mult > 1 ? '连击 ×' + mult : '');
+  set('creditsVal', String(credits));
+  set('runCreditsVal', String(runCredits));
+  const shopCredits = document.getElementById('shopCredits');
+  if (shopCredits) shopCredits.textContent = '积分 ' + credits + '（本局 ' + runCredits + '）';
+  const rev = document.getElementById('btnRevive');
+  if (rev) {
+    const ok = canRevive();
+    rev.disabled = !ok;
+    rev.textContent = ok ? '复活（3 积分）' : '复活（3 积分）· 不可使用';
+    const note = document.getElementById('reviveNote');
+    if (note) note.textContent = reviveWhy();
+  }
+}
+
+function syncSoundButton() {
+  const b = document.getElementById('btnSound');
+  if (b) b.textContent = muted ? '🔇 静音' : '🔊 音效';
+}
+
+function startGame() {
+  ensureAudio();
+  resetRun();
+  hideOverlays();
+  state = 'playing';
+  announce('第 1 关开始，按空格发球');
+  syncHud();
+  renderInventory();
+  drawTimers();
+  sfx('click');
+}
+
+function restartRun() {
+  startGame();
+}
+
+function pauseGame() {
+  if (state !== 'playing') return;
+  state = 'paused';
+  showOverlay('ovPause');
+  announce('已暂停');
+  syncHud();
+}
+
+function resumeGame() {
+  if (state !== 'paused') return;
+  hideOverlays();
+  state = 'playing';
+  announce('继续游戏');
+}
+
+function levelCleared() {
+  if (state !== 'playing') return;
+  const bonus = levelClearBonus();
+  score += bonus;
+  clearBonus = bonus;
+  const earned = grantLevelCredits();
+  state = 'clear';
+  clearTimer = CFG.clearDelayMs;
+  const el = document.getElementById('clearBonus');
+  if (el) el.textContent = `过关奖励 +${bonus} 分 · 积分 +${earned}`;
+  showOverlay('ovClear');
+  sfx('clear');
+  buzz([40, 40, 40]);
+  announce(`第 ${level} 关通过，奖励 ${bonus} 分，积分 +${earned}`);
+  syncHud();
+}
+
+function nextLevel() {
+  level += 1;
+  combo = 0;
+  mult = 1;
+  drops = [];
+  bolts = [];
+  timers = { W: 0, L: 0, S: 0 };
+  shieldOn = false;
+  paddle.w = CFG.paddleW;
+  balls = [freshBall()];
+  buildLevel(level);
+  hideOverlays();
+  state = 'playing';
+  announce(`第 ${level} 关：` + LEVELS[(level - 1) % LEVELS.length].name);
+  syncHud();
+  drawTimers();
+}
+
+function loseLife() {
+  lives -= 1;
+  combo = 0;
+  mult = 1;
+  timers = { W: 0, L: 0, S: 0 };
+  shieldOn = false;
+  paddle.w = CFG.paddleW;
+  sfx('life');
+  buzz(80);
+  addShake(6);
+  syncHud();
+  drawTimers();
+  if (lives <= 0) {
+    gameOver();
+    return;
+  }
+  balls = [freshBall()];
+  announce(`还剩 ${lives} 条命，按空格发球`);
+}
+
+function gameOver() {
+  state = 'over';
+  if (score > best) best = score;
+  writeSave();
+  const finalScore = document.getElementById('finalScore');
+  if (finalScore) finalScore.textContent = String(score);
+  const finalLevel = document.getElementById('finalLevel');
+  if (finalLevel) finalLevel.textContent = '到达第 ' + level + ' 关 · 最佳 ' + best;
+  showOverlay('ovOver');
+  sfx('over');
+  buzz(90);
+  announce('游戏结束，最终分数 ' + score);
+  syncHud();
+}
+
+function openShop() {
+  if (state !== 'playing' && state !== 'paused') return;
+  shopReturn = state;
+  state = 'paused';
+  buildShopList();
+  showOverlay('ovShop');
+  announce('商店已打开，游戏暂停');
+}
+
+function closeShop() {
+  hideOverlays();
+  if (shopReturn === 'playing') {
+    state = 'playing';
+  } else {
+    state = 'paused';
+    showOverlay('ovPause');
+  }
+  announce('商店已关闭');
+}
+
+function buildShopList() {
+  const list = document.getElementById('shopList');
+  if (!list) return;
+  list.innerHTML = SHOP.map((item) => {
+    const def = POWERS[item.key];
+    return `<div class="shop-row">
+      <span class="shop-key" style="border-color:${def.color};color:${def.color}">${def.key}</span>
+      <span class="shop-name">${def.label}</span>
+      <span class="shop-blurb">${def.blurb}</span>
+      <span class="shop-stock">已有 ${inv[item.key] || 0}</span>
+      <button type="button" data-buy="${item.key}" ${credits < item.price ? 'disabled' : ''}>${item.price} 积分兑换</button>
+    </div>`;
+  }).join('');
+  list.querySelectorAll('[data-buy]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (buyShopItem(btn.getAttribute('data-buy'))) buildShopList();
+    });
+  });
+}
